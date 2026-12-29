@@ -4,8 +4,8 @@ from datetime import date
 import requests
 
 CFG = json.load(open("config.json"))
-INTERN = r"\bintern(ship)?\b"
-ROLES = r"data|analy|risk|credit|fraud|research|quant|machine learning|business intelligence"
+INTERN = r"\b(interns?|internship|trainee|apprentice(ship)?)\b"
+ROLES = r"data|analy|risk|credit|fraud|research|quant|machine learning|\bml\b|\bai\b|financ|invest|business intelligence|\bmis\b"
 SKILLS = ["python", "sql", "excel", "power bi", "tableau", "statistics", "machine learning", "pandas"]
 SCAM = r"registration fee|security deposit|training fee|pay to apply|refundable fee"
 
@@ -28,9 +28,14 @@ def greenhouse(token, cred):
 
 def lever(token, cred):
     data = get(f"https://api.lever.co/v0/postings/{token}", mode="json")
-    return [job(j["text"], token, j.get("categories", {}).get("location", ""), j["hostedUrl"],
-                j.get("descriptionPlain", "") + " " + " ".join(x.get("content", "") for x in j.get("lists", [])), cred)
-            for j in data]
+    out = []
+    for j in data:
+        cat = j.get("categories", {})
+        text = j.get("descriptionPlain", "") + " " + " ".join(x.get("content", "") for x in j.get("lists", []))
+        d = job(j["text"], token, cat.get("location", ""), j["hostedUrl"], text, cred)
+        d["type"] = cat.get("commitment", "")
+        out.append(d)
+    return out
 
 def adzuna(query):
     data = get("https://api.adzuna.com/v1/api/jobs/in/search/1", app_id=os.environ["ADZUNA_APP_ID"],
@@ -39,9 +44,11 @@ def adzuna(query):
                 j.get("location", {}).get("display_name", ""), j["redirect_url"],
                 j.get("description"), 8, j.get("salary_min")) for j in data["results"]]
 
+def is_intern(j):
+    return bool(re.search(INTERN, (j["title"] + " " + j.get("type", "")).lower()))
+
 def relevant(j):
-    title = j["title"].lower()
-    return bool(re.search(INTERN, title) and re.search(ROLES, title))
+    return is_intern(j) and bool(re.search(ROLES, j["title"].lower()))
 
 def score(j):
     t = (j["title"] + " " + j["text"]).lower()
@@ -75,28 +82,36 @@ def main():
     else:
         print("Adzuna skipped (no API key set).")
 
-    jobs, ok = {}, 0
+    jobs, interns, ok = {}, {}, 0
     for name, fn, args in sources:
         try:
             found = fn(*args); ok += 1
             print(f"{name}: {len(found)} postings")
+            interns.update({j["url"]: j for j in found if is_intern(j)})
             jobs.update({j["url"]: j for j in found if relevant(j)})
         except Exception as e:
-            print(f"{name}: FAILED ({type(e).__name__})")  # message may contain the API key
+            code = getattr(getattr(e, "response", None), "status_code", "")
+            print(f"{name}: FAILED ({type(e).__name__} {code})")  # never print the URL: it can hold the API key
     if not ok:
         raise SystemExit("Every source failed; report not updated.")
 
     rows = []
     for j in jobs.values():
         total, hits, flags = score(j)
-        if total >= CFG["min_score"] or any("SCAM" in f for f in flags):
-            rows.append([total, j["company"], j["title"], j["location"], ", ".join(hits), "; ".join(flags), j["url"]])
+        label = ("Excellent" if total >= 85 else "Strong" if total >= 70 else
+                 "Possible" if total >= 55 else "Low priority")
+        rows.append([total, label, j["company"], j["title"], j["location"], ", ".join(hits), "; ".join(flags), j["url"]])
     rows.sort(key=lambda r: r[0], reverse=True)
 
     with open("results.csv", "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
-        w.writerow(["score", "company", "title", "location", "skills", "flags", "url"])
+        w.writerow(["score", "rating", "company", "title", "location", "skills", "flags", "url"])
         w.writerows(rows)
+    with open("all_internships.csv", "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(["matched", "company", "title", "location", "url"])
+        w.writerows([url in jobs, j["company"], j["title"], j["location"], url] for url, j in interns.items())
+    print(f"Internships found: {len(interns)}, data/finance matches: {len(jobs)}")
     print(f"{date.today()}: {len(rows)} matches saved to results.csv")
 
 if __name__ == "__main__":
