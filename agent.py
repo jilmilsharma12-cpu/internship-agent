@@ -23,7 +23,7 @@ def job(title, company, location, url, text, cred, pay=None):
 
 def greenhouse(token, cred):
     data = get(f"https://boards-api.greenhouse.io/v1/boards/{token}/jobs", content="true")
-    return [job(j["title"], token, j["location"]["name"], j["absolute_url"], j.get("content"), cred)
+    return [job(j["title"], token, j.get("location", {}).get("name", "Not specified"), j["absolute_url"], j.get("content"), cred)
             for j in data["jobs"]]
 
 def lever(token, cred):
